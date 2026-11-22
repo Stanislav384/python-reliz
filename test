@@ -1,0 +1,279 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+public static class HierarchyClipboard
+{
+    private const string CopyMenuPath = "GameObject/Copy Hierarchy With Components";
+    private const string PasteMenuPath = "GameObject/Paste Hierarchy From Clipboard";
+    private const string ToolsCopyPath = "Tools/Hierarchy Clipboard/Copy Selected %#c";
+    private const string ToolsPastePath = "Tools/Hierarchy Clipboard/Paste From Clipboard %#v";
+
+    [Serializable]
+    private class ClipboardPayload
+    {
+        public string version = "1.0";
+        public NodeData root;
+    }
+
+    [Serializable]
+    private class NodeData
+    {
+        public string name;
+        public bool activeSelf;
+        public string tag;
+        public int layer;
+        public StaticEditorFlags staticFlags;
+
+        public Vector3 localPosition;
+        public Quaternion localRotation;
+        public Vector3 localScale;
+
+        // Для RectTransform (UI)
+        public bool isRectTransform;
+        public Vector2 anchoredPosition;
+        public Vector2 sizeDelta;
+        public Vector2 anchorMin;
+        public Vector2 anchorMax;
+        public Vector2 pivot;
+
+        public List<ComponentData> components = new List<ComponentData>();
+        public List<NodeData> children = new List<NodeData>();
+    }
+
+    [Serializable]
+    private class ComponentData
+    {
+        public string assemblyQualifiedName;
+        public string json;
+        public bool enabled = true;
+    }
+
+    [MenuItem(CopyMenuPath, false, 0)]
+    [MenuItem(ToolsCopyPath, false, 1)]
+    private static void CopySelectedHierarchy()
+    {
+        GameObject selected = Selection.activeGameObject;
+        if (selected == null)
+        {
+            Debug.LogWarning("[HierarchyClipboard] Выберите объект в Hierarchy для копирования.");
+            return;
+        }
+
+        ClipboardPayload payload = new ClipboardPayload
+        {
+            root = SerializeNode(selected)
+        };
+
+        string json = JsonUtility.ToJson(payload, true);
+        GUIUtility.systemCopyBuffer = json;
+
+        int totalObjects = CountNodes(payload.root);
+        Debug.Log($"[HierarchyClipboard] Скопировано объектов: {totalObjects} (включая дочерние и компоненты).");
+    }
+
+    [MenuItem(CopyMenuPath, true)]
+    [MenuItem(ToolsCopyPath, true)]
+    private static bool ValidateCopy()
+    {
+        return Selection.activeGameObject != null;
+    }
+
+    [MenuItem(PasteMenuPath, false, 1)]
+    [MenuItem(ToolsPastePath, false, 2)]
+    private static void PasteHierarchy()
+    {
+        string buffer = GUIUtility.systemCopyBuffer;
+        if (string.IsNullOrWhiteSpace(buffer))
+        {
+            Debug.LogWarning("[HierarchyClipboard] Буфер обмена пуст.");
+            return;
+        }
+
+        ClipboardPayload payload;
+        try
+        {
+            payload = JsonUtility.FromJson<ClipboardPayload>(buffer);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[HierarchyClipboard] Не удалось прочитать JSON из буфера обмена: {ex.Message}");
+            return;
+        }
+
+        if (payload == null || payload.root == null)
+        {
+            Debug.LogWarning("[HierarchyClipboard] В буфере обмена нет корректных данных иерархии Unity.");
+            return;
+        }
+
+        Transform parent = Selection.activeTransform;
+        GameObject createdRoot = DeserializeNode(payload.root, parent);
+
+        Undo.RegisterCreatedObjectUndo(createdRoot, "Paste Hierarchy With Components");
+        Selection.activeGameObject = createdRoot;
+
+        Debug.Log($"[HierarchyClipboard] Вставлен объект '{createdRoot.name}' с дочерними элементами и компонентами.");
+    }
+
+    private static NodeData SerializeNode(GameObject go)
+    {
+        NodeData node = new NodeData
+        {
+            name = go.name,
+            activeSelf = go.activeSelf,
+            tag = go.tag,
+            layer = go.layer,
+            staticFlags = GameObjectUtility.GetStaticEditorFlags(go),
+            localPosition = go.transform.localPosition,
+            localRotation = go.transform.localRotation,
+            localScale = go.transform.localScale
+        };
+
+        if (go.transform is RectTransform rt)
+        {
+            node.isRectTransform = true;
+            node.anchoredPosition = rt.anchoredPosition;
+            node.sizeDelta = rt.sizeDelta;
+            node.anchorMin = rt.anchorMin;
+            node.anchorMax = rt.anchorMax;
+            node.pivot = rt.pivot;
+        }
+
+        Component[] comps = go.GetComponents<Component>();
+        foreach (Component comp in comps)
+        {
+            if (comp == null) continue;
+
+            // Transform / RectTransform восстанавливаются отдельно при создании объекта
+            if (comp is Transform) continue;
+
+            Type compType = comp.GetType();
+            ComponentData compData = new ComponentData
+            {
+                assemblyQualifiedName = compType.AssemblyQualifiedName,
+                json = EditorJsonUtility.ToJson(comp)
+            };
+
+            if (comp is Behaviour behaviour)
+            {
+                compData.enabled = behaviour.enabled;
+            }
+            else if (comp is Collider collider)
+            {
+                compData.enabled = collider.enabled;
+            }
+            else if (comp is Renderer renderer)
+            {
+                compData.enabled = renderer.enabled;
+            }
+
+            node.components.Add(compData);
+        }
+
+        for (int i = 0; i < go.transform.childCount; i++)
+        {
+            GameObject child = go.transform.GetChild(i).gameObject;
+            node.children.Add(SerializeNode(child));
+        }
+
+        return node;
+    }
+
+    private static GameObject DeserializeNode(NodeData node, Transform parent)
+    {
+        GameObject go = node.isRectTransform
+            ? new GameObject(node.name, typeof(RectTransform))
+            : new GameObject(node.name);
+
+        if (parent != null)
+        {
+            go.transform.SetParent(parent, false);
+        }
+
+        go.transform.localPosition = node.localPosition;
+        go.transform.localRotation = node.localRotation;
+        go.transform.localScale = node.localScale;
+
+        if (node.isRectTransform && go.transform is RectTransform rt)
+        {
+            rt.anchoredPosition = node.anchoredPosition;
+            rt.sizeDelta = node.sizeDelta;
+            rt.anchorMin = node.anchorMin;
+            rt.anchorMax = node.anchorMax;
+            rt.pivot = node.pivot;
+        }
+
+        try
+        {
+            go.tag = node.tag;
+        }
+        catch
+        {
+            // Если тег отсутствует в текущей сцене/проекте, оставляем Untagged
+            go.tag = "Untagged";
+        }
+
+        go.layer = Mathf.Clamp(node.layer, 0, 31);
+        GameObjectUtility.SetStaticEditorFlags(go, node.staticFlags);
+
+        foreach (ComponentData compData in node.components)
+        {
+            Type compType = Type.GetType(compData.assemblyQualifiedName);
+            if (compType == null)
+            {
+                Debug.LogWarning($"[HierarchyClipboard] Тип компонента не найден: {compData.assemblyQualifiedName}");
+                continue;
+            }
+
+            Component existing = go.GetComponent(compType);
+            Component targetComp = existing != null ? existing : go.AddComponent(compType);
+
+            if (targetComp == null)
+            {
+                Debug.LogWarning($"[HierarchyClipboard] Не удалось добавить компонент {compType.Name} на '{go.name}'.");
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(compData.json))
+            {
+                EditorJsonUtility.FromJsonOverwrite(compData.json, targetComp);
+            }
+
+            if (targetComp is Behaviour behaviour)
+            {
+                behaviour.enabled = compData.enabled;
+            }
+            else if (targetComp is Collider collider)
+            {
+                collider.enabled = compData.enabled;
+            }
+            else if (targetComp is Renderer renderer)
+            {
+                renderer.enabled = compData.enabled;
+            }
+        }
+
+        foreach (NodeData childData in node.children)
+        {
+            DeserializeNode(childData, go.transform);
+        }
+
+        // Применяем активность в конце, чтобы Awake/OnEnable сработали уже с настроенными компонентами
+        go.SetActive(node.activeSelf);
+
+        return go;
+    }
+
+    private static int CountNodes(NodeData node)
+    {
+        if (node == null) return 0;
+        int count = 1;
+        foreach (var child in node.children)
+        {
+            count += CountNodes(child);
+        }
+        return count;
+    }
+}
