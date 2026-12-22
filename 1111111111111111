@@ -1,208 +1,342 @@
-using System.Collections;
-using UnityEngine;
-using UnityEngine.AI;
+-- LocalScript: StarterPlayer > StarterPlayerScripts, назва: IntroCutscene
+-- (ВИДАЛИ старий IntroCutscene зі StarterGui, щоб не було двох копій!)
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
-[RequireComponent(typeof(NavMeshAgent))]
-public class Enemy : MonoBehaviour
-{
-    [Header("Ссылки")]
-    [SerializeField] private Animator animator;
-    [SerializeField] private Player target;              // если пусто, найдёт по тегу "Player"
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
 
-    [Header("Здоровье")]
-    [SerializeField] private float maxHealth = 50f;
+local TIME_LIMIT = 60 -- 1 хвилина на дорогу до школи
+local RESTART_IF_LATE = true -- якщо не встиг до школи, починаємо спочатку
 
-    [Header("Движение")]
-    [SerializeField] private float detectRange = 12f;    // с какого расстояния замечает игрока
-    [SerializeField] private float loseRange = 18f;      // на каком расстоянии теряет игрока
-    [SerializeField] private float runSpeed = 4f;        // скорость агента при погоне
-    [SerializeField] private float rotateSpeed = 8f;
-
-    [Header("Атака")]
-    [SerializeField] private float attackRange = 1.8f;
-    [SerializeField] private float attackDamage = 15f;
-    [SerializeField] private float attackCooldown = 1.5f;
-    [Tooltip("Через сколько секунд после начала атаки наносится урон (момент удара в анимации)")]
-    [SerializeField] private float hitDelay = 0.4f;
-    [Tooltip("Если включено, урон наносится Animation Event'ом DealDamage, а hitDelay не используется")]
-    [SerializeField] private bool useAnimationEvent = false;
-
-    [Header("Idle")]
-    [SerializeField] private float idleSwitchInterval = 6f;
-
-    private NavMeshAgent agent;
-    private float health;
-    private float lastAttackTime = -999f;
-    private bool isChasing;
-    private bool isDead;
-    private float idleVariantTarget;
-    private float inBattleTarget;
-
-    // Хэши параметров аниматора
-    private static readonly int SpeedHash = Animator.StringToHash("Speed");
-    private static readonly int IdleVariantHash = Animator.StringToHash("IdleVariant");
-    private static readonly int InBattleHash = Animator.StringToHash("InBattle");
-    private static readonly int AttackHash = Animator.StringToHash("Attack");
-    private static readonly int AttackIndexHash = Animator.StringToHash("AttackIndex");
-    private static readonly int HitHash = Animator.StringToHash("Hit");
-    private static readonly int DeathHash = Animator.StringToHash("Death");
-
-    private void Awake()
-    {
-        agent = GetComponent<NavMeshAgent>();
-        if (animator == null) animator = GetComponentInChildren<Animator>();
-        health = maxHealth;
-
-        agent.speed = runSpeed;
-        agent.stoppingDistance = attackRange * 0.9f;
-        agent.updateRotation = true;
-    }
-
-    private void Start()
-    {
-        if (target == null)
-        {
-            GameObject p = GameObject.FindGameObjectWithTag("Player");
-            if (p != null) target = p.GetComponent<Player>();
-        }
-        StartCoroutine(IdleVariantRoutine());
-    }
-
-    private void Update()
-    {
-        if (isDead) return;
-
-        UpdateAI();
-        UpdateAnimator();
-    }
-
-    private void UpdateAI()
-    {
-        if (target == null || target.IsDead)
-        {
-            StopChasing();
-            return;
-        }
-
-        float distance = Vector3.Distance(transform.position, target.transform.position);
-
-        if (!isChasing && distance <= detectRange) isChasing = true;
-        else if (isChasing && distance > loseRange) StopChasing();
-
-        if (!isChasing) return;
-
-        if (distance > attackRange)
-        {
-            agent.isStopped = false;
-            agent.SetDestination(target.transform.position);
-        }
-        else
-        {
-            agent.isStopped = true;
-            FaceTarget();
-
-            if (Time.time >= lastAttackTime + attackCooldown)
-                StartAttack();
-        }
-    }
-
-    private void StopChasing()
-    {
-        isChasing = false;
-        if (agent.isOnNavMesh)
-        {
-            agent.isStopped = true;
-            agent.ResetPath();
-        }
-    }
-
-    private void FaceTarget()
-    {
-        Vector3 dir = target.transform.position - transform.position;
-        dir.y = 0f;
-        if (dir.sqrMagnitude < 0.001f) return;
-        Quaternion look = Quaternion.LookRotation(dir);
-        transform.rotation = Quaternion.Slerp(transform.rotation, look, rotateSpeed * Time.deltaTime);
-    }
-
-    private void StartAttack()
-    {
-        lastAttackTime = Time.time;
-        animator.SetInteger(AttackIndexHash, Random.Range(0, 2)); // Attack1 или Attack2
-        animator.SetTrigger(AttackHash);
-
-        if (!useAnimationEvent)
-            StartCoroutine(DealDamageAfterDelay());
-    }
-
-    private IEnumerator DealDamageAfterDelay()
-    {
-        yield return new WaitForSeconds(hitDelay);
-        DealDamage();
-    }
-
-    // Можно вызвать Animation Event'ом из клипа Attack1/Attack2 (включи useAnimationEvent)
-    public void DealDamage()
-    {
-        if (isDead || target == null || target.IsDead) return;
-
-        float distance = Vector3.Distance(transform.position, target.transform.position);
-        if (distance <= attackRange + 0.3f) // игрок мог отойти, пока шёл замах
-            target.TakeDamage(attackDamage);
-    }
-
-    private void UpdateAnimator()
-    {
-        // 0 = стоит, 0.5 = идёт, 1 = бежит
-        float speed01 = agent.velocity.magnitude / runSpeed;
-        animator.SetFloat(SpeedHash, speed01, 0.1f, Time.deltaTime);
-
-        inBattleTarget = isChasing ? 1f : 0f;
-        animator.SetFloat(InBattleHash, inBattleTarget, 0.3f, Time.deltaTime);
-        animator.SetFloat(IdleVariantHash, idleVariantTarget, 0.3f, Time.deltaTime);
-    }
-
-    private IEnumerator IdleVariantRoutine()
-    {
-        while (!isDead)
-        {
-            yield return new WaitForSeconds(idleSwitchInterval);
-            idleVariantTarget = Random.value > 0.5f ? 1f : 0f;
-        }
-    }
-
-    // Вызывай это из оружия игрока
-    public void TakeDamage(float amount)
-    {
-        if (isDead) return;
-
-        health -= amount;
-        isChasing = true; // если ударили издалека, начинает преследовать
-
-        if (health <= 0f) Die();
-        else animator.SetTrigger(HitHash);
-    }
-
-    private void Die()
-    {
-        isDead = true;
-        StopAllCoroutines();
-        agent.isStopped = true;
-        agent.enabled = false;
-
-        animator.SetTrigger(DeathHash);
-
-        Collider col = GetComponent<Collider>();
-        if (col != null) col.enabled = false;
-
-        Destroy(gameObject, 5f);
-    }
-
-    private void OnDrawGizmosSelected()
-    {
-        Gizmos.color = Color.yellow;
-        Gizmos.DrawWireSphere(transform.position, detectRange);
-        Gizmos.color = Color.red;
-        Gizmos.DrawWireSphere(transform.position, attackRange);
-    }
+local LINES = {
+	"Ранок... Ти проспав.",
+	"Уроки починаються дуже скоро!",
+	"Ти маєш дістатися до школи за 1 хвилину!",
+	"Біжи!",
 }
+
+local runId = 0
+local finished = false
+local timerRunning = false
+
+-- ====== Допоміжні функції ======
+local function tween(obj, time, props)
+	local tw = TweenService:Create(obj, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local function getHumanoid()
+	local char = player.Character or player.CharacterAdded:Wait()
+	return char:WaitForChild("Humanoid", 5)
+end
+
+-- ====== Фініш: гравець дістався SchoolPart ======
+local SCHOOL_NAME = "SchoolPart"
+local REACH_DISTANCE = 2.5 -- на скільки студів збоку можна не доторкнутися
+local REACH_HEIGHT = 4.5 -- допуск по висоті (центр персонажа ~3 студи над підлогою)
+
+local schoolParts = {} -- усі знайдені деталі SchoolPart
+
+local function reachSchool()
+	if not timerRunning or finished then return end
+	finished = true
+	timerRunning = false
+	print("[Intro] Гравець дістався SchoolPart!")
+	player:SetAttribute("ReachedSchool", true) -- сигнал для QuestSystem
+end
+
+local function registerSchoolPart(inst)
+	if not inst:IsA("BasePart") or schoolParts[inst] then return end
+
+	-- Підходить і сама деталь SchoolPart, і деталі всередині моделі з такою назвою
+	if inst.Name ~= SCHOOL_NAME and not inst:FindFirstAncestor(SCHOOL_NAME) then return end
+
+	schoolParts[inst] = true
+	print("[Intro] Знайдено SchoolPart:", inst:GetFullName(), "| позиція:", inst.Position)
+
+	inst.Touched:Connect(function(hit)
+		local char = player.Character
+		if char and hit:IsDescendantOf(char) then
+			reachSchool()
+		end
+	end)
+end
+
+-- Ловимо SchoolPart, коли б він не завантажився (без обмеження за часом)
+workspace.DescendantAdded:Connect(registerSchoolPart)
+for _, inst in ipairs(workspace:GetDescendants()) do
+	registerSchoolPart(inst)
+end
+
+-- Запасна перевірка за позицією: працює, навіть якщо Touched не спрацював
+local function isAtSchool()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+
+	for part in pairs(schoolParts) do
+		if part:IsDescendantOf(workspace) then
+			local half = part.Size / 2
+			local pos = part.CFrame:PointToObjectSpace(root.Position)
+			local nearest = part.CFrame:PointToWorldSpace(Vector3.new(
+				math.clamp(pos.X, -half.X, half.X),
+				math.clamp(pos.Y, -half.Y, half.Y),
+				math.clamp(pos.Z, -half.Z, half.Z)
+				))
+
+			local diff = root.Position - nearest
+			local sideways = Vector2.new(diff.X, diff.Z).Magnitude
+
+			if sideways <= REACH_DISTANCE and math.abs(diff.Y) <= REACH_HEIGHT then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+-- ====== Таймер дороги до школи ======
+local function runTimer(isStale)
+	timerRunning = true
+
+	local timerGui = Instance.new("ScreenGui")
+	timerGui.Name = "SchoolTimer"
+	timerGui.ResetOnSpawn = false
+	timerGui.Parent = playerGui
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.fromOffset(260, 90)
+	frame.AnchorPoint = Vector2.new(0.5, 0)
+	frame.Position = UDim2.new(0.5, 0, 0, 20)
+	frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	frame.BackgroundTransparency = 0.3
+	frame.Parent = timerGui
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 28)
+	title.BackgroundTransparency = 1
+	title.Text = "🏫 До школи залишилось"
+	title.TextColor3 = Color3.new(1, 1, 1)
+	title.Font = Enum.Font.Gotham
+	title.TextSize = 18
+	title.Parent = frame
+
+	local timeLabel = Instance.new("TextLabel")
+	timeLabel.Size = UDim2.new(1, 0, 1, -28)
+	timeLabel.Position = UDim2.fromOffset(0, 28)
+	timeLabel.BackgroundTransparency = 1
+	timeLabel.TextColor3 = Color3.fromRGB(255, 220, 80)
+	timeLabel.Font = Enum.Font.GothamBold
+	timeLabel.TextSize = 40
+	timeLabel.Parent = frame
+
+	local function showSuccess()
+		title.Text = "✅ Ти встиг!"
+		timeLabel.Text = "Ти у школі!"
+		timeLabel.TextSize = 30
+		timeLabel.TextColor3 = Color3.fromRGB(90, 255, 120)
+	end
+
+	local deadline = os.clock() + TIME_LIMIT
+
+	while true do
+		if isStale() then return end
+
+		if isAtSchool() then
+			reachSchool()
+		end
+
+		if finished then
+			showSuccess()
+			return
+		end
+
+		local left = deadline - os.clock()
+		if left <= 0 then break end
+
+		local t = math.ceil(left)
+		timeLabel.Text = t .. " с"
+		if t <= 10 then
+			timeLabel.TextColor3 = Color3.fromRGB(255, 70, 70)
+		end
+
+		task.wait(0.1)
+	end
+
+	timerRunning = false
+
+	if next(schoolParts) == nil then
+		warn("[Intro] SchoolPart так і не з'явився у Workspace! Перевір назву деталі.")
+	end
+
+	title.Text = "⏰ Час вийшов!"
+	timeLabel.Text = "Ти запізнився!"
+	timeLabel.TextSize = 28
+
+	if RESTART_IF_LATE then
+		task.wait(2.5)
+		if isStale() then return end
+		local hum = getHumanoid()
+		if hum then hum.Health = 0 end -- смерть = початок з нуля
+	end
+end
+
+-- ====== Кат-сцена (запускається при кожному появленні персонажа) ======
+local function runIntro()
+	runId += 1
+	local myRun = runId
+	local function isStale()
+		return runId ~= myRun
+	end
+
+	finished = false
+	timerRunning = false
+	player:SetAttribute("ReachedSchool", false) -- QuestSystem скидає квест
+
+	-- Прибираємо інтерфейс попереднього запуску
+	for _, name in ipairs({ "IntroCutscene", "SchoolTimer" }) do
+		local old = playerGui:FindFirstChild(name)
+		if old then old:Destroy() end
+	end
+
+	local hum = getHumanoid()
+	if isStale() then return end
+	if hum then
+		hum.WalkSpeed = 0
+		hum.JumpPower = 0
+		hum.JumpHeight = 0
+	end
+
+	-- ====== Інтерфейс кат-сцени ======
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "IntroCutscene"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 100
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = playerGui
+
+	local background = Instance.new("Frame")
+	background.Size = UDim2.fromScale(1, 1)
+	background.BackgroundColor3 = Color3.new(0, 0, 0)
+	background.BorderSizePixel = 0
+	background.ZIndex = 1
+	background.Parent = gui
+
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 0)
+	topBar.BackgroundColor3 = Color3.new(0, 0, 0)
+	topBar.BorderSizePixel = 0
+	topBar.ZIndex = 5
+	topBar.Parent = gui
+
+	local bottomBar = Instance.new("Frame")
+	bottomBar.Size = UDim2.new(1, 0, 0, 0)
+	bottomBar.AnchorPoint = Vector2.new(0, 1)
+	bottomBar.Position = UDim2.fromScale(0, 1)
+	bottomBar.BackgroundColor3 = Color3.new(0, 0, 0)
+	bottomBar.BorderSizePixel = 0
+	bottomBar.ZIndex = 5
+	bottomBar.Parent = gui
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(0.8, 0.2)
+	label.AnchorPoint = Vector2.new(0.5, 0.5)
+	label.Position = UDim2.fromScale(0.5, 0.5)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.TextScaled = true
+	label.Text = ""
+	label.ZIndex = 10
+	label.Parent = gui
+
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MaxTextSize = 48
+	constraint.Parent = label
+
+	local skipHint = Instance.new("TextLabel")
+	skipHint.Size = UDim2.fromOffset(300, 30)
+	skipHint.AnchorPoint = Vector2.new(1, 1)
+	skipHint.Position = UDim2.new(1, -20, 1, -20)
+	skipHint.BackgroundTransparency = 1
+	skipHint.TextColor3 = Color3.fromRGB(180, 180, 180)
+	skipHint.Font = Enum.Font.Gotham
+	skipHint.TextSize = 16
+	skipHint.TextXAlignment = Enum.TextXAlignment.Right
+	skipHint.Text = "Натисни пробіл, щоб пропустити"
+	skipHint.ZIndex = 10
+	skipHint.Parent = gui
+
+	-- ====== Сама кат-сцена ======
+	local skipped = false
+	local conn = UserInputService.InputBegan:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.Space then
+			skipped = true
+		end
+	end)
+
+	tween(topBar, 1, { Size = UDim2.new(1, 0, 0.12, 0) })
+	tween(bottomBar, 1, { Size = UDim2.new(1, 0, 0.12, 0) })
+	task.wait(1)
+	if isStale() then conn:Disconnect() return end
+
+	tween(background, 1.5, { BackgroundTransparency = 0.6 })
+
+	for _, line in ipairs(LINES) do
+		if skipped or isStale() then break end
+		label.TextTransparency = 0
+		label.Text = line
+		label.MaxVisibleGraphemes = 0
+
+		for i = 1, utf8.len(line) do
+			if skipped or isStale() then break end
+			label.MaxVisibleGraphemes = i
+			task.wait(0.04)
+		end
+		label.MaxVisibleGraphemes = -1
+
+		local waited = 0
+		while waited < 1.6 and not skipped and not isStale() do
+			task.wait(0.1)
+			waited += 0.1
+		end
+
+		tween(label, 0.4, { TextTransparency = 1 })
+		task.wait(0.4)
+	end
+
+	conn:Disconnect()
+	if isStale() then return end
+
+	tween(background, 0.8, { BackgroundTransparency = 1 })
+	tween(topBar, 0.8, { Size = UDim2.new(1, 0, 0, 0) })
+	tween(bottomBar, 0.8, { Size = UDim2.new(1, 0, 0, 0) })
+	tween(skipHint, 0.5, { TextTransparency = 1 })
+	task.wait(0.9)
+	if isStale() then return end
+
+	gui:Destroy()
+
+	if hum and hum.Parent then
+		hum.WalkSpeed = 16
+		hum.JumpPower = 50
+		hum.JumpHeight = 7.2
+	end
+
+	runTimer(isStale)
+end
+
+-- ====== Запуск: при старті гри і при кожній смерті (новий персонаж) ======
+player.CharacterAdded:Connect(function()
+	task.spawn(runIntro)
+end)
+
+if player.Character then
+	task.spawn(runIntro)
+end
